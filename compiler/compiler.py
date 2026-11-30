@@ -126,7 +126,6 @@ class compiler:
             self.compile_class_var_dec()
             current_token = self.current()
 
-        print('static', self.static_variables)
 
         current_token = self.current()
         while current_token[1] in ['function', 'method']:
@@ -169,7 +168,6 @@ class compiler:
 
 
     def compile_subroutine_dec(self):
-        print('compile_subroutine_dec()')
         self.local_variables = {}
         self.local_count = 0
 
