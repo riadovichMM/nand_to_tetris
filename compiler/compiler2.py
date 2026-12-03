@@ -107,7 +107,12 @@ class compiler:
 
 
     def compile_class_var_dec(self):
-        pass
+        print(self.current())
+        self.consume('keyword')[1] # field static
+        var_type = self.consume()[1]
+
+        while True:
+            pass
 
 
 

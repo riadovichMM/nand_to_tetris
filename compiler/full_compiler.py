@@ -62,20 +62,23 @@ class compiler:
     def __init__(self, jack_code):
         self.jack_code = jack_code
 
-        # токены: комментарии тоже ловим регуляркой, а потом выбрасываем,
-        # чтобы // внутри строки в кавычках не считался комментарием
-        raw_tokens = re.findall(
+        # режем код на токены
+        # комментарии тоже находим регуляркой, чтобы // внутри строки
+        # в кавычках не считался комментарием
+        self.tokens = re.findall(
             r'//[^\n]*|/\*.*?\*/|"[^"\n]*"|[A-Za-z_]\w*|[0-9]+|[{}()\[\].,;+\-*/&|<>=~]',
             jack_code,
             re.DOTALL
         )
-        self.tokens = [t for t in raw_tokens if not t.startswith('//') and not t.startswith('/*')]
+        # теперь выбрасываем комментарии
+        self.tokens = [t for t in self.tokens if not t.startswith('//') and not t.startswith('/*')]
 
         self.marked_tokens = []
         self.vm_code = []
         self.pos = 0
 
         self.class_name = ''
+        self.subroutine_kind = None  # constructor, function или method
 
         self.keywords = [
             'class', 'constructor', 'function', 'method',
@@ -92,37 +95,22 @@ class compiler:
             '<', '>', '=', '~',
         ]
 
-        # бинарные операции: символ -> команда VM
-        self.operations = {
-            '+': 'add',
-            '-': 'sub',
-            '*': 'call Math.multiply 2',
-            '/': 'call Math.divide 2',
-            '&': 'and',
-            '|': 'or',
-            '<': 'lt',
-            '>': 'gt',
-            '=': 'eq',
-        }
+        # таблицы переменных: имя -> [тип, вид, номер]
+        self.class_symbols = {}        # static и field
+        self.sub_symbols = {}          # arg и var
 
-        # вид переменной -> сегмент VM
-        self.kind_to_segment = {
-            'static': 'static',
-            'field': 'this',
-            'arg': 'argument',
-            'var': 'local',
-        }
+        self.static_count = 0
+        self.field_count = 0
+        self.arg_count = 0
+        self.var_count = 0
 
-        # таблицы символов: имя -> (тип, вид, номер)
-        self.class_symbols = {}
-        self.subroutine_symbols = {}
-        self.counts = {'static': 0, 'field': 0, 'arg': 0, 'var': 0}
-
-        self.current_subroutine_kind = None
+        # счётчик для меток if и while
         self.label_count = 0
 
         self.mark_tokens()
 
+
+    # ---------- токены ----------
 
     def mark_tokens(self):
         for token in self.tokens:
@@ -131,7 +119,7 @@ class compiler:
             elif token in self.symbols:
                 self.marked_tokens.append(['symbol', token])
             elif token.startswith('"'):
-                # значение строки хранится без кавычек
+                # строку храним без кавычек
                 self.marked_tokens.append(['stringConstant', token[1:-1]])
             elif token.isdigit():
                 self.marked_tokens.append(['integerConstant', token])
@@ -146,16 +134,17 @@ class compiler:
 
 
     def peek(self):
-        # следующий токен после текущего
+        # токен, который идёт после текущего
         if self.pos + 1 >= len(self.marked_tokens):
             return [None, None]
         return self.marked_tokens[self.pos + 1]
 
 
-    def is_token(self, token_type, token_value):
-        # проверка и типа, и значения: строка "let" не должна считаться ключевым словом
-        current_token = self.current()
-        return current_token[0] == token_type and current_token[1] == token_value
+    def check(self, value):
+        # текущий токен это ключевое слово или символ с таким значением?
+        # (тип проверяем, чтобы строка ")" не принималась за скобку)
+        token_type, token_value = self.current()
+        return token_type in ['keyword', 'symbol'] and token_value == value
 
 
     def emit(self, command):
@@ -180,57 +169,77 @@ class compiler:
     # ---------- таблица символов ----------
 
     def define(self, name, var_type, kind):
-        table = self.class_symbols if kind in ['static', 'field'] else self.subroutine_symbols
-        table[name] = (var_type, kind, self.counts[kind])
-        self.counts[kind] += 1
+        if kind == 'static':
+            self.class_symbols[name] = [var_type, kind, self.static_count]
+            self.static_count += 1
+        elif kind == 'field':
+            self.class_symbols[name] = [var_type, kind, self.field_count]
+            self.field_count += 1
+        elif kind == 'arg':
+            self.sub_symbols[name] = [var_type, kind, self.arg_count]
+            self.arg_count += 1
+        elif kind == 'var':
+            self.sub_symbols[name] = [var_type, kind, self.var_count]
+            self.var_count += 1
 
 
-    def lookup(self, name):
-        # сначала область подпрограммы, потом область класса
-        if name in self.subroutine_symbols:
-            return self.subroutine_symbols[name]
+    def find(self, name):
+        # сначала ищем среди переменных подпрограммы, потом среди переменных класса
+        if name in self.sub_symbols:
+            return self.sub_symbols[name]
         if name in self.class_symbols:
             return self.class_symbols[name]
         return None
 
 
-    def lookup_or_fail(self, name):
-        symbol = self.lookup(name)
+    def segment(self, kind):
+        # вид переменной -> сегмент памяти VM
+        if kind == 'static':
+            return 'static'
+        if kind == 'field':
+            return 'this'
+        if kind == 'arg':
+            return 'argument'
+        return 'local'
+
+
+    def get_variable(self, name):
+        symbol = self.find(name)
+
         if symbol is None:
             raise Exception("Unknown variable: {}".format(name))
-        if symbol[1] == 'field' and self.current_subroutine_kind == 'function':
+        if symbol[1] == 'field' and self.subroutine_kind == 'function':
             raise Exception("Field '{}' cannot be used inside a function".format(name))
+
         return symbol
 
 
     def push_var(self, name):
-        var_type, kind, index = self.lookup_or_fail(name)
-        self.emit(f'push {self.kind_to_segment[kind]} {index}')
+        symbol = self.get_variable(name)
+        self.emit(f'push {self.segment(symbol[1])} {symbol[2]}')
 
 
     def pop_var(self, name):
-        var_type, kind, index = self.lookup_or_fail(name)
-        self.emit(f'pop {self.kind_to_segment[kind]} {index}')
+        symbol = self.get_variable(name)
+        self.emit(f'pop {self.segment(symbol[1])} {symbol[2]}')
 
 
-    # ---------- точка входа ----------
+    # ---------- класс ----------
 
+    # точка входа
     def compile(self):
         self.consume('keyword', 'class')
         self.class_name = self.consume('identifier')[1]
-
         self.consume('symbol', '{')
 
-        while self.current()[0] == 'keyword' and self.current()[1] in ['field', 'static']:
+        while self.check('field') or self.check('static'):
             self.compile_class_var_dec()
 
-        while self.current()[0] == 'keyword' and self.current()[1] in ['constructor', 'function', 'method']:
+        while self.check('constructor') or self.check('function') or self.check('method'):
             self.compile_subroutine_dec()
 
         self.consume('symbol', '}')
 
-
-    # ---------- объявления ----------
 
     def compile_class_var_dec(self):
         kind = self.consume('keyword')[1]  # field или static
@@ -240,25 +249,27 @@ class compiler:
             name = self.consume('identifier')[1]
             self.define(name, var_type, kind)
 
-            if not self.is_token('symbol', ','):
+            if not self.check(','):
                 break
             self.consume('symbol', ',')
 
         self.consume('symbol', ';')
 
 
+    # ---------- подпрограммы ----------
+
     def compile_subroutine_dec(self):
-        # область подпрограммы создаётся заново
-        self.subroutine_symbols = {}
-        self.counts['arg'] = 0
-        self.counts['var'] = 0
+        # переменные подпрограммы начинаем с чистого листа
+        self.sub_symbols = {}
+        self.arg_count = 0
+        self.var_count = 0
 
-        self.current_subroutine_kind = self.consume('keyword')[1]  # constructor, function, method
+        self.subroutine_kind = self.consume('keyword')[1]
         self.consume()  # тип возвращаемого значения
-        function_name = self.consume('identifier')[1]
+        name = self.consume('identifier')[1]
 
-        if self.current_subroutine_kind == 'method':
-            # объект передаётся скрытым нулевым аргументом
+        if self.subroutine_kind == 'method':
+            # объект передаётся скрытым аргументом номер 0
             self.define('this', self.class_name, 'arg')
 
         self.consume('symbol', '(')
@@ -267,17 +278,19 @@ class compiler:
 
         self.consume('symbol', '{')
 
-        while self.is_token('keyword', 'var'):
+        while self.check('var'):
             self.compile_vars()
 
-        self.emit(f'function {self.class_name}.{function_name} {self.counts["var"]}')
+        # теперь известно, сколько локальных переменных
+        self.emit(f'function {self.class_name}.{name} {self.var_count}')
 
-        if self.current_subroutine_kind == 'constructor':
-            # память под объект: по слову на каждое поле
-            self.emit(f'push constant {self.counts["field"]}')
+        if self.subroutine_kind == 'constructor':
+            # выделяем память под объект: по одному слову на каждое поле
+            self.emit(f'push constant {self.field_count}')
             self.emit('call Memory.alloc 1')
             self.emit('pop pointer 0')
-        elif self.current_subroutine_kind == 'method':
+        elif self.subroutine_kind == 'method':
+            # THIS = объект, который пришёл первым аргументом
             self.emit('push argument 0')
             self.emit('pop pointer 0')
 
@@ -287,7 +300,7 @@ class compiler:
 
 
     def compile_parameter_list(self):
-        if self.is_token('symbol', ')'):
+        if self.check(')'):
             return
 
         while True:
@@ -295,7 +308,7 @@ class compiler:
             name = self.consume('identifier')[1]
             self.define(name, var_type, 'arg')
 
-            if not self.is_token('symbol', ','):
+            if not self.check(','):
                 break
             self.consume('symbol', ',')
 
@@ -308,7 +321,7 @@ class compiler:
             name = self.consume('identifier')[1]
             self.define(name, var_type, 'var')
 
-            if not self.is_token('symbol', ','):
+            if not self.check(','):
                 break
             self.consume('symbol', ',')
 
@@ -318,20 +331,18 @@ class compiler:
     # ---------- операторы ----------
 
     def compile_statements(self):
-        # останавливаемся на первом токене, который не начало оператора
-        # (обычно это '}'), закрывающую скобку забирает вызывающий
-        while self.current()[0] == 'keyword' and self.current()[1] in ['let', 'if', 'while', 'do', 'return']:
-            statement = self.current()[1]
-
-            if statement == 'let':
+        # работаем, пока видим начало оператора
+        # закрывающую } забирает тот, кто открывал блок
+        while self.check('let') or self.check('if') or self.check('while') or self.check('do') or self.check('return'):
+            if self.check('let'):
                 self.compile_let()
-            elif statement == 'if':
+            elif self.check('if'):
                 self.compile_if()
-            elif statement == 'while':
+            elif self.check('while'):
                 self.compile_while()
-            elif statement == 'do':
+            elif self.check('do'):
                 self.compile_do()
-            elif statement == 'return':
+            else:
                 self.compile_return()
 
 
@@ -339,25 +350,26 @@ class compiler:
         self.consume('keyword', 'let')
         name = self.consume('identifier')[1]
 
-        if self.is_token('symbol', '['):
+        if self.check('['):
             # let a[i] = выражение;
             self.consume('symbol', '[')
-            self.push_var(name)           # адрес массива
-            self.compile_expression()     # индекс
+            self.push_var(name)          # адрес массива
+            self.compile_expression()    # индекс
             self.consume('symbol', ']')
-            self.emit('add')              # адрес элемента лежит на стеке
+            self.emit('add')             # на стеке адрес элемента
 
             self.consume('symbol', '=')
-            self.compile_expression()     # значение
+            self.compile_expression()    # значение
             self.consume('symbol', ';')
 
-            # значение прячем в temp 0, потому что правая часть
-            # могла сама использовать THAT
+            # значение прячем в temp 0: правая часть могла сама
+            # читать массив и изменить THAT
             self.emit('pop temp 0')
             self.emit('pop pointer 1')
             self.emit('push temp 0')
             self.emit('pop that 0')
         else:
+            # let x = выражение;
             self.consume('symbol', '=')
             self.compile_expression()
             self.consume('symbol', ';')
@@ -365,8 +377,8 @@ class compiler:
 
 
     def compile_if(self):
-        # номер берём сразу, до разбора тел: так вложенные if получат другие номера
-        label_id = self.label_count
+        # номер берём сразу, до разбора тел, чтобы у вложенных if были другие номера
+        n = self.label_count
         self.label_count += 1
 
         self.consume('keyword', 'if')
@@ -374,63 +386,64 @@ class compiler:
         self.compile_expression()
         self.consume('symbol', ')')
 
-        self.emit(f'if-goto IF_TRUE{label_id}')
-        self.emit(f'goto IF_FALSE{label_id}')
-        self.emit(f'label IF_TRUE{label_id}')
+        self.emit(f'if-goto IF_TRUE{n}')
+        self.emit(f'goto IF_FALSE{n}')
+        self.emit(f'label IF_TRUE{n}')
 
         self.consume('symbol', '{')
         self.compile_statements()
         self.consume('symbol', '}')
 
-        if self.is_token('keyword', 'else'):
-            self.emit(f'goto IF_END{label_id}')
-            self.emit(f'label IF_FALSE{label_id}')
+        if self.check('else'):
+            self.emit(f'goto IF_END{n}')
+            self.emit(f'label IF_FALSE{n}')
 
             self.consume('keyword', 'else')
             self.consume('symbol', '{')
             self.compile_statements()
             self.consume('symbol', '}')
 
-            self.emit(f'label IF_END{label_id}')
+            self.emit(f'label IF_END{n}')
         else:
-            # без else метка FALSE и есть конец
-            self.emit(f'label IF_FALSE{label_id}')
+            self.emit(f'label IF_FALSE{n}')
 
 
     def compile_while(self):
-        label_id = self.label_count
+        n = self.label_count
         self.label_count += 1
 
         self.consume('keyword', 'while')
-        self.emit(f'label WHILE_EXP{label_id}')
+        self.emit(f'label WHILE_EXP{n}')
 
         self.consume('symbol', '(')
         self.compile_expression()
         self.consume('symbol', ')')
 
-        self.emit(f'if-goto WHILE_BODY{label_id}')
-        self.emit(f'goto WHILE_END{label_id}')
-        self.emit(f'label WHILE_BODY{label_id}')
+        self.emit(f'if-goto WHILE_BODY{n}')
+        self.emit(f'goto WHILE_END{n}')
+        self.emit(f'label WHILE_BODY{n}')
 
         self.consume('symbol', '{')
         self.compile_statements()
         self.consume('symbol', '}')
 
-        self.emit(f'goto WHILE_EXP{label_id}')
-        self.emit(f'label WHILE_END{label_id}')
+        self.emit(f'goto WHILE_EXP{n}')
+        self.emit(f'label WHILE_END{n}')
 
 
     def compile_do(self):
         self.consume('keyword', 'do')
         self.compile_subroutine_call()
         self.consume('symbol', ';')
-        self.emit('pop temp 0')  # результат вызова выбрасываем
+
+        # результат вызова не нужен
+        self.emit('pop temp 0')
 
 
     def compile_return(self):
         self.consume('keyword', 'return')
 
-        if self.is_token('symbol', ';'):
+        if self.check(';'):
             self.emit('push constant 0')
         else:
             self.compile_expression()
@@ -445,33 +458,50 @@ class compiler:
         self.compile_term()
 
         # приоритета у операций нет, считаем слева направо
-        while self.current()[0] == 'symbol' and self.current()[1] in self.operations:
+        while self.current()[0] == 'symbol' and self.current()[1] in ['+', '-', '*', '/', '&', '|', '<', '>', '=']:
             operator = self.consume('symbol')[1]
             self.compile_term()
-            self.emit(self.operations[operator])
+            self.emit_operation(operator)
+
+
+    def emit_operation(self, operator):
+        if operator == '+':
+            self.emit('add')
+        elif operator == '-':
+            self.emit('sub')
+        elif operator == '*':
+            self.emit('call Math.multiply 2')
+        elif operator == '/':
+            self.emit('call Math.divide 2')
+        elif operator == '&':
+            self.emit('and')
+        elif operator == '|':
+            self.emit('or')
+        elif operator == '<':
+            self.emit('lt')
+        elif operator == '>':
+            self.emit('gt')
+        elif operator == '=':
+            self.emit('eq')
 
 
     def compile_term(self):
-        token_type, token_value = self.current()
+        token_type = self.current()[0]
+        token_value = self.current()[1]
 
         if token_type == 'integerConstant':
             self.consume()
             self.emit(f'push constant {token_value}')
 
         elif token_type == 'stringConstant':
-            self.consume()
-            self.emit(f'push constant {len(token_value)}')
-            self.emit('call String.new 1')
-            for char in token_value:
-                self.emit(f'push constant {ord(char)}')
-                self.emit('call String.appendChar 2')
+            self.compile_string()
 
         elif token_type == 'keyword':
             self.consume()
             if token_value == 'true':
                 self.emit('push constant 0')
-                self.emit('not')
-            elif token_value in ['false', 'null']:
+                self.emit('not')             # все биты единицы, то есть -1
+            elif token_value == 'false' or token_value == 'null':
                 self.emit('push constant 0')
             elif token_value == 'this':
                 self.emit('push pointer 0')
@@ -483,25 +513,23 @@ class compiler:
             self.compile_expression()
             self.consume('symbol', ')')
 
-        elif token_type == 'symbol' and token_value in ['-', '~']:
-            self.consume()
+        elif token_type == 'symbol' and token_value == '-':
+            self.consume('symbol', '-')
             self.compile_term()
-            self.emit('neg' if token_value == '-' else 'not')
+            self.emit('neg')
+
+        elif token_type == 'symbol' and token_value == '~':
+            self.consume('symbol', '~')
+            self.compile_term()
+            self.emit('not')
 
         elif token_type == 'identifier':
+            # смотрим на следующий токен, чтобы понять, что это
             next_value = self.peek()[1]
 
             if next_value == '[':
-                # чтение элемента массива
-                self.consume('identifier')
-                self.push_var(token_value)
-                self.consume('symbol', '[')
-                self.compile_expression()
-                self.consume('symbol', ']')
-                self.emit('add')
-                self.emit('pop pointer 1')
-                self.emit('push that 0')
-            elif next_value in ['(', '.']:
+                self.compile_array_read()
+            elif next_value == '(' or next_value == '.':
                 self.compile_subroutine_call()
             else:
                 self.consume('identifier')
@@ -511,22 +539,48 @@ class compiler:
             raise Exception("Unexpected token in expression: {} {} (token {})".format(token_type, token_value, self.pos))
 
 
+    def compile_string(self):
+        text = self.consume('stringConstant')[1]
+
+        self.emit(f'push constant {len(text)}')
+        self.emit('call String.new 1')
+
+        # каждый символ добавляем в строку (appendChar возвращает ту же строку)
+        for char in text:
+            self.emit(f'push constant {ord(char)}')
+            self.emit('call String.appendChar 2')
+
+
+    def compile_array_read(self):
+        # a[i]
+        name = self.consume('identifier')[1]
+
+        self.push_var(name)
+        self.consume('symbol', '[')
+        self.compile_expression()
+        self.consume('symbol', ']')
+
+        self.emit('add')
+        self.emit('pop pointer 1')
+        self.emit('push that 0')
+
+
     def compile_subroutine_call(self):
         name = self.consume('identifier')[1]
         arg_count = 0
 
-        if self.is_token('symbol', '.'):
+        if self.check('.'):
             self.consume('symbol', '.')
             subroutine_name = self.consume('identifier')[1]
 
-            symbol = self.lookup(name)
+            symbol = self.find(name)
             if symbol is not None:
-                # объект.метод(...): объект идёт первым аргументом
+                # объект.метод(...): объект первым аргументом, класс берём из типа переменной
                 self.push_var(name)
                 full_name = f'{symbol[0]}.{subroutine_name}'
                 arg_count = 1
             else:
-                # Класс.функция(...) или Класс.конструктор(...)
+                # Класс.функция(...) или Класс.new(...)
                 full_name = f'{name}.{subroutine_name}'
         else:
             # метод(...) текущего класса: объект это this
@@ -544,14 +598,14 @@ class compiler:
     def compile_expression_list(self):
         count = 0
 
-        if self.is_token('symbol', ')'):
+        if self.check(')'):
             return count
 
         while True:
             self.compile_expression()
             count += 1
 
-            if not self.is_token('symbol', ','):
+            if not self.check(','):
                 break
             self.consume('symbol', ',')
 
