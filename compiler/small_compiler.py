@@ -5,11 +5,12 @@ import re
 
 JACK_CODE = """
 class Simple {
-    function int calculate() {
-        var int x;
 
-        let x = 2 + 3 + x;
+    function void square(int ay) {
+
+        return ay + ay;
     }
+
 }
 """
 
@@ -27,7 +28,14 @@ class compiler:
         self.class_name = ''
 
         self.local_vars = {}
-        self.local_counts = 0
+        self.local_count = 0
+
+        self.argument_vars = {}
+        self.argument_count = 0
+
+
+        self.field_vars = {}
+        self.field_count = 0
 
 
     def current(self):
@@ -60,9 +68,27 @@ class compiler:
 
         self.consume('{')
 
+        while self.current() in ['field']:
+            self.compile_class_var_dec()
 
-        while self.current() != '}':
+
+        while self.current() in ['function']:
             self.compile_function()
+
+    def compile_class_var_dec(self):
+        self.consume('field')
+        self.consume() # type
+
+        while True:
+            name = self.consume()
+            self.field_vars[name] = self.field_count
+            self.field_count += 1
+
+            if self.current() != ',':
+                break
+            self.consume(',')
+        self.consume(';')
+
 
 
     def compile_function(self):
@@ -71,21 +97,39 @@ class compiler:
         function_name = self.consume()
 
         self.consume('(')
+        self.compile_parameters()
         self.consume(')')
         self.consume('{')
 
         self.local_vars = {}
-        self.local_counts = 0
+        self.local_count = 0
 
         while self.current() == 'var':
             self.compile_var()
 
-        self.emit(f'function {self.class_name}.{function_name} {self.local_counts}')
+        self.emit(f'function {self.class_name}.{function_name} {self.local_count}')
 
         while self.current() != '}':
             if self.current() == 'let':
                 self.compile_let()
+            elif self.current() == 'return':
+                self.compile_return()
 
+
+
+    def compile_parameters(self):
+        if self.current() == ')':
+            return
+
+        while self.current() != ')':
+            kind = self.consume()
+            name = self.consume()
+
+            #todo
+
+
+            if self.current() != ',':
+                break
 
 
     def compile_var(self):
@@ -95,8 +139,8 @@ class compiler:
         while True:
             name = self.consume()
 
-            self.local_vars[name] = self.local_counts
-            self.local_counts += 1
+            self.local_vars[name] = self.local_count
+            self.local_count += 1
 
             if self.current() != ',':
                 break
@@ -119,6 +163,13 @@ class compiler:
         index = self.local_vars[name]
         self.emit(f'pop local {index}')
 
+
+    def compile_return(self):
+        self.consume('return')
+        self.compile_expression()
+        self.consume(';')
+
+        self.emit('return')
 
     # service
     def compile_expression(self):
@@ -143,6 +194,10 @@ class compiler:
             self.consume()
             index = self.local_vars[token]
             self.emit(f'push local {index}')
+        elif token in self.field_vars:
+            self.consume()
+            index = self.field_vars[token]
+            self.emit(f'push this {index}')
 
 
 
