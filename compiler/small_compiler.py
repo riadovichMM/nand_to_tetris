@@ -6,11 +6,11 @@ import re
 JACK_CODE = """
 class Simple {
 
-    function void square(int ay) {
-
-        return ay + ay;
+    method void get_x() {
+        let x = 2;
+        let y = 1;
+        return x;
     }
-
 }
 """
 
@@ -36,6 +36,12 @@ class compiler:
 
         self.field_vars = {}
         self.field_count = 0
+
+        self.static_vars = {}
+        self.static_count = 0
+
+
+        self.current_function_kind = None
 
 
     def current(self):
@@ -68,46 +74,69 @@ class compiler:
 
         self.consume('{')
 
-        while self.current() in ['field']:
+        while self.current() in ['field', 'static']:
             self.compile_class_var_dec()
 
 
-        while self.current() in ['function']:
+        while self.current() in ['function', 'method']:
             self.compile_function()
 
+
     def compile_class_var_dec(self):
-        self.consume('field')
+        var_kind = self.consume()
         self.consume() # type
 
         while True:
             name = self.consume()
-            self.field_vars[name] = self.field_count
-            self.field_count += 1
+            if var_kind == 'field':
+                self.field_vars[name] = self.field_count
+                self.field_count += 1
+            elif var_kind == 'static':
+                self.static_vars[name] = self.static_count
+                self.static_count += 1
 
             if self.current() != ',':
                 break
+
             self.consume(',')
         self.consume(';')
 
 
 
     def compile_function(self):
-        self.consume('function')
+        self.local_vars = {}
+        self.local_count = 0
+
+        self.argument_vars = {}
+        self.argument_count = 0
+
+
+        function_kind = self.consume()
+        self.current_function_kind = function_kind
         return_type = self.consume()
         function_name = self.consume()
+
+        if function_kind == 'method':
+            self.argument_vars['this'] = self.argument_count
+            self.argument_count += 1
 
         self.consume('(')
         self.compile_parameters()
         self.consume(')')
         self.consume('{')
 
-        self.local_vars = {}
-        self.local_count = 0
 
         while self.current() == 'var':
             self.compile_var()
 
         self.emit(f'function {self.class_name}.{function_name} {self.local_count}')
+        if function_kind == 'method':
+            self.emit('push argument 0')
+            self.emit('pop pointer 0')
+        # add function_kind == constructor 
+
+
+
 
         while self.current() != '}':
             if self.current() == 'let':
@@ -125,11 +154,12 @@ class compiler:
             kind = self.consume()
             name = self.consume()
 
-            #todo
-
+            self.argument_vars[name] = self.argument_count
+            self.argument_count += 1
 
             if self.current() != ',':
                 break
+            self.consume(',')
 
 
     def compile_var(self):
@@ -157,11 +187,18 @@ class compiler:
         self.compile_expression()
         self.consume(';')
 
-        if name not in self.local_vars:
-            raise SyntaxError(f'Неизвестная переменная: {name}')
-
-        index = self.local_vars[name]
-        self.emit(f'pop local {index}')
+        if name in self.local_vars:
+            index = self.local_vars[name]
+            self.emit(f'pop local {index}')
+        elif name in self.argument_vars:
+            index = self.argument_vars[name]
+            self.emit(f'pop argument {index}')
+        elif self.current_function_kind == 'method' and name in self.field_vars:
+            index = self.field_vars[name]
+            self.emit(f'pop this {index}')
+        elif name in self.static_vars:
+            index = self.static_vars[name]
+            self.emit(f'pop static {index}')
 
 
     def compile_return(self):
@@ -194,10 +231,18 @@ class compiler:
             self.consume()
             index = self.local_vars[token]
             self.emit(f'push local {index}')
-        elif token in self.field_vars:
+        elif token in self.argument_vars:
+            self.consume()
+            index = self.argument_vars[token]
+            self.emit(f'push arguments {index}')
+        elif token in self.field_vars and self.current_function_kind == 'method':
             self.consume()
             index = self.field_vars[token]
             self.emit(f'push this {index}')
+        elif token in self.static_vars:
+            self.consume()
+            index = self.static_vars[token]
+            self.emit(f'push static {index}')
 
 
 
