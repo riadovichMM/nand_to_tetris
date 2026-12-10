@@ -6,6 +6,7 @@ class Simple {
 
     function void test() {
         var int x;
+        let x = 0;
     }
 }
 
@@ -61,6 +62,19 @@ class Counter {
     }
 }
 """
+
+
+OPERATIONS = {
+    '+': 'add',
+    '-': 'sub',
+    '*': 'call Math.multiply 2',    # 2 это число аргументов
+    '/': 'call Math.divide 2',
+    '&': 'and',
+    '|': 'or',
+    '<': 'lt',
+    '>': 'gt',
+    '=': 'eq',
+}
 
 
 class compiler:
@@ -224,6 +238,7 @@ class compiler:
                 break
             self.consume(',')
 
+
     def compile_var(self):
         self.consume('var')
         var_type = self.consume()
@@ -239,10 +254,61 @@ class compiler:
             self.consume(',')
         self.consume(';')
 
+    # ------------------------------------------------------------------
+    # ОПЕРАТОРЫ (let, if, while, do, return)
+    # ------------------------------------------------------------------
+
     def compile_statements(self):
         while self.current() in ['let', 'if', 'while', 'return', 'do']:
-            pass
-        pass
+            if self.current() == 'let':
+                self.compile_let()
+
+
+    def compile_let(self):
+        # let x = выражение
+        # Сначала считаем правую часть (результат окажется на вершине стека)
+        # потом pop в переменную
+        start_pos = self.pos
+
+        self.consume('let')
+        name = self.consume()
+
+        self.consume('=')
+        self.compile_expression()
+        self.consume(';')
+
+        if name in self.local_vars:
+            index = self.local_vars[name]
+            self.emit(f'pop local {index}')
+
+
+    # ------------------------------------------------------------------
+    # Выражения
+    # ------------------------------------------------------------------
+
+    def compile_expression(self):
+        # term (op term)*
+        # Постфиксная запись: левый операнд, правый операнд, потом операция
+        # Для 2 + 3 получиться: push 2 push 3 add
+        self.compile_term()
+
+        while self.current() in OPERATIONS:
+            operator = self.consume()
+            self.compile_term()
+            self.emit(OPERATIONS[operator])
+
+    def compile_term(self):
+        token = self.current()
+
+        if token is None:
+            raise SyntaxError('Ожидалось выражение')
+
+        if token.isdigit():
+            self.consume()
+            self.emit(f'push constant {token}')
+            
+
+
 
 def main():
     comp = compiler(JACK_CODE_SIMPLE)
