@@ -3,10 +3,12 @@ import re
 JACK_CODE_SIMPLE = '''
 
 class Simple {
+    static int test;
 
     function void test() {
         var int x;
-        let x = 0;
+        let test = 1;
+        let x = 2 + x;
     }
 }
 
@@ -280,6 +282,12 @@ class compiler:
         if name in self.local_vars:
             index = self.local_vars[name]
             self.emit(f'pop local {index}')
+        elif name in self.argument_vars:
+            self.emit(f'pop argument {self.argument_vars[name]}')
+        elif name in self.field_vars:
+            if self.current_function_kind == 'function':
+                raise SyntaxError(f'Поле {name} нельзя использовать внутри function')
+            self.emit(f'pop this {self.field_vars[name]}')
 
 
     # ------------------------------------------------------------------
@@ -306,13 +314,78 @@ class compiler:
         if token.isdigit():
             self.consume()
             self.emit(f'push constant {token}')
-            
+        
+        elif token.startswith('"'):
+            raise SyntaxError('Строки в мини-компиляторе не реализованы (упражнение)')
+
+        elif token == 'true':
+            self.consume()
+            self.emit('push constant 0', 'not')
+
+        elif token == 'false':
+            self.consume()
+            self.emit('push constant 0')
+
+        elif token == 'this':
+            self.consume()
+            self.emit('push pointer 0')
+
+        elif token == '(':
+            self.consume('(')
+            self.compile_expression()
+            self.consume(')')
+
+        elif token == '-':
+            self.consume('-')
+            self.compile_term()
+            self.emit('neg')
+
+        elif token == '~':
+            self.consume('~')
+            self.compile_term()
+            self.emit('not')
+
+        elif token[0].isalpha() or token[0] == '_':
+            next_token = self.peek()
+
+            if next_token == '[':
+                raise SyntaxError('Массивы еще не реализованы')
+
+            # elif next_token == '(' or next_token == '.':
+            #     self.compile_call()
+
+            else:
+                self.consume()
+
+                if token in self.local_vars:
+                    index = self.local_vars[token]
+                    self.emit(f'push local {index}')
+                elif token in self.argument_vars:
+                    self.emit(f'push argument {self.argument_vars[token]}')
+                elif token in self.field_vars:
+                    if self.current_function_kind == 'function':
+                        raise SyntaxError(f'Поле {token} нельзя использовать внутри function')
+                    index = self.field_vars[token]
+                    self.emit(f'push this {index}')
+                elif token in self.static_vars:
+                    self.emit(f'push static {self.static_vars[token]}')
+                else:
+                    raise SyntaxError(f'Неизвестная переменная {token}')
+        else:
+            raise SyntaxError(f'Неожиданный токен в выражении: {token}')
+
+
+
+
 
 
 
 def main():
     comp = compiler(JACK_CODE_SIMPLE)
     comp.compile_class()
+
+    for line in comp.vm:
+        print(line)
 
 
 main()
