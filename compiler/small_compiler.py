@@ -3,12 +3,13 @@ import re
 JACK_CODE_SIMPLE = '''
 
 class Simple {
-    static int test;
 
-    function void test() {
-        var int x;
-        let test = 1;
-        let x = 2 + x;
+    function void foo() {
+        bar()
+    }
+
+    function void bar() {
+    
     }
 }
 
