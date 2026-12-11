@@ -270,8 +270,6 @@ class compiler:
         # let x = выражение
         # Сначала считаем правую часть (результат окажется на вершине стека)
         # потом pop в переменную
-        start_pos = self.pos
-
         self.consume('let')
         name = self.consume()
 
@@ -288,6 +286,10 @@ class compiler:
             if self.current_function_kind == 'function':
                 raise SyntaxError(f'Поле {name} нельзя использовать внутри function')
             self.emit(f'pop this {self.field_vars[name]}')
+        elif name in self.static_vars:
+            self.emit(f'pop static {self.static_vars[name]}')
+        else:
+            raise SyntaxError(f'Неизвестная переменная: {name}')
 
 
     # ------------------------------------------------------------------
@@ -351,8 +353,8 @@ class compiler:
             if next_token == '[':
                 raise SyntaxError('Массивы еще не реализованы')
 
-            # elif next_token == '(' or next_token == '.':
-            #     self.compile_call()
+            elif next_token == '(' or next_token == '.':
+                self.compile_call()
 
             else:
                 self.consume()
@@ -374,6 +376,8 @@ class compiler:
         else:
             raise SyntaxError(f'Неожиданный токен в выражении: {token}')
 
+    def compile_call(self):
+        pass
 
 
 
